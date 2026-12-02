@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>VoiceCity 3D — Living City</title>
+<style>
+:root{--bg:#07111f;--panel:#101f32;--line:#27415d;--text:#eaf4ff;--muted:#91a9c2;--cyan:#43d9ff;--green:#55e6a5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,Arial,sans-serif;overflow:hidden}
+#game{position:fixed;inset:0}canvas{display:block}
+.hud{position:fixed;top:10px;left:10px;right:10px;display:flex;gap:8px;justify-content:space-between;pointer-events:none;flex-wrap:wrap}
+.stat,.panel{background:#0d1b2ddd;border:1px solid var(--line);border-radius:12px;padding:9px 12px;backdrop-filter:blur(8px);box-shadow:0 8px 28px #0005}
+.stat small{display:block;color:var(--muted);font-size:10px}.stat b{font-size:16px}
+.bottom{position:fixed;left:10px;right:10px;bottom:10px;display:grid;grid-template-columns:1fr;gap:8px}
+.panel{pointer-events:auto}.tools{display:flex;gap:7px;overflow-x:auto;padding-bottom:3px}
+button{border:1px solid #31516e;background:#172b42;color:var(--text);padding:10px 12px;border-radius:10px;font-weight:650;white-space:nowrap}
+button.active{background:#075b78;border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset}
+button.primary{background:#087c67;border-color:#35d6a6}
+button:active{transform:scale(.97)}
+#game canvas{touch-action:none}
+#status{font-size:12px;color:#b9cce0;min-height:18px;margin-top:7px}
+.voice-row{display:flex;gap:7px;align-items:center}.voice-row button{flex:1}
+#help{font-size:11px;color:var(--muted);line-height:1.4;margin-top:6px}
+#toast{position:fixed;top:82px;left:50%;transform:translateX(-50%);background:#071827ed;border:1px solid var(--cyan);padding:9px 13px;border-radius:10px;font-size:12px;display:none;max-width:90%;text-align:center}
+@media(min-width:760px){.bottom{left:auto;width:360px}.hud{right:380px}}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div class="hud">
+ <div class="stat"><small>FUNDS</small><b id="funds">$500</b></div>
+ <div class="stat"><small>POWER</small><b id="power">10 GW</b></div>
+ <div class="stat"><small>POPULATION</small><b id="pop">0</b></div>
+ <div class="stat"><small>INCOME / 3s</small><b id="income">$0</b></div>
+</div>
+<div id="toast"></div>
+<div class="bottom">
+ <div class="panel">
+  <div style="font-weight:750;margin-bottom:7px">BUILD YOUR LIVING CITY</div>
+  <div class="tools">
+   <button class="active" data-type="res">🏠 Home $100</button>
+   <button data-type="pow">☀️ Solar $150</button>
+   <button data-type="ind">🏭 Factory $200</button>
+   <button data-type="road">🛣️ Road $20</button>
+   <button data-type="park">🌳 Park $80</button>
+   <button data-type="police">🚓 Police $250</button>
+   <button data-type="airport">✈️ Airport $400</button>
+   <button data-type="demo">🧹 Demolish</button>
+  </div>
+  <div class="voice-row" style="margin-top:8px">
+   <button class="primary" id="voice">🎙️ Start voice</button>
+   <button id="rotate">↻ Rotate</button>
+   <button id="zoomIn" aria-label="Zoom in">＋ Zoom</button>
+   <button id="zoomOut" aria-label="Zoom out">－ Zoom</button>
+   <button id="reset">Reset</button>
+  </div>
+  <div id="status">Choose a building, then tap an empty tile. Drag to rotate the city.</div>
+  <div id="help">Voice commands: English “build home A1”, “status”; Urdu “گھر A1 بناؤ”, “سولر B2 بناؤ”, “فیکٹری C3 بناؤ”, “پارک A2 بناؤ”, “A1 ختم کرو”, “حالت بتاؤ”. Voice needs Chrome and microphone permission over HTTPS or localhost.</div>
+ </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+(() => {
+const mount=document.getElementById('game');
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x07111f); scene.fog=new THREE.Fog(0x07111f,18,38);
+const camera=new THREE.PerspectiveCamera(42,innerWidth/innerHeight,.1,100);
+camera.position.set(10,12,14); camera.lookAt(0,0,0);
+const renderer=new THREE.WebGLRenderer({antialias:true}); renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight); renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap; mount.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xb9e5ff,0x172536,2));
+const sun=new THREE.DirectionalLight(0xffffff,2.4); sun.position.set(-7,14,8); sun.castShadow=true; scene.add(sun);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(40,40),new THREE.MeshStandardMaterial({color:0x102a36,roughness:1})); ground.rotation.x=-Math.PI/2; ground.position.y=-.16; ground.receiveShadow=true; scene.add(ground);
+const gridGroup=new THREE.Group();scene.add(gridGroup);
+const tiles={},objects={}; const letters=['A','B','C','D']; const state={funds:500,power:10,pop:0,grid:{}};
+let selected='res',rotation=0,recognition=null,listening=false,dragging=false,lastX=0,lastY=0,startX=0,startY=0,moved=false,cameraRadius=18;
+const costs={res:100,pow:150,ind:200,road:20,park:80,police:250,airport:400},powerUse={res:-2,pow:15,ind:-5,road:0,park:0,police:-3,airport:-8},popAdd={res:50,pow:0,ind:0,road:0,park:5,police:0,airport:0},income={res:5,pow:0,ind:25,road:0,park:0,police:0,airport:0};
+function mat(color){return new THREE.MeshStandardMaterial({color,roughness:.78});}
+function box(parent,w,h,d,color,x,y,z){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(color));m.position.set(x,y,z);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m;}
+function makeBuilding(type){
+ const g=new THREE.Group();
+ if(type==='res'){
+  box(g,1.05,.75,1.05,0x3b91c4,0,.38,0); const roof=new THREE.Mesh(new THREE.ConeGeometry(.82,.58,4),mat(0x193f70));roof.position.y=1.05;roof.rotation.y=Math.PI/4;roof.castShadow=true;g.add(roof);
+  box(g,.2,.38,.04,0x142d43,0,.28,.53);box(g,.22,.22,.04,0xa9e9ff,-.28,.53,.535);box(g,.22,.22,.04,0xa9e9ff,.28,.53,.535);
+ }else if(type==='pow'){
+  box(g,.9,.14,.9,0x354b5c,0,.07,0);
+  for(let i=0;i<3;i++){const p=box(g,.48,.06,.42,0x2478b9,0,.35+i*.03,-.25+i*.25);p.rotation.x=-.18;box(g,.025,.025,.025,0xf6d66b,0,.4+i*.03,-.25+i*.25);}
+  const pole=box(g,.07,1.3,.07,0xd8e6ef,.65,.65,-.6);box(g,.65,.07,.07,0xd8e6ef,.65,1.25,-.6);
+ }else if(type==='ind'){
+  box(g,1.15,.85,.95,0x7a8998,0,.43,0);box(g,.3,1.35,.3,0x657586,-.3,1.05,-.18);box(g,.3,1.65,.3,0x657586,.35,1.2,.18);
+  const smoke=new THREE.Mesh(new THREE.SphereGeometry(.18,10,8),mat(0x879baa));smoke.position.set(.35,2.12,.18);g.add(smoke);
+ }else if(type==='road'){
+  box(g,1.2,.035,1.2,0x293846,0,.02,0);for(let z=-.4;z<=.4;z+=.4)box(g,.07,.012,.2,0xe9d99b,0,.045,z);
+ }else if(type==='park'){
+  box(g,1.12,.06,1.12,0x28633e,0,.03,0);
+  for(const [x,z] of [[-.3,-.25],[.28,.22],[-.28,.3]]){box(g,.09,.35,.09,0x795238,x,.2,z);const crown=new THREE.Mesh(new THREE.SphereGeometry(.25,12,10),mat(0x39b76a));crown.position.set(x,.55,z);crown.castShadow=true;g.add(crown);}
+  box(g,.35,.035,.18,0xd6c28a,.18,.08,-.25);
+ }else if(type==='police'){
+  box(g,1.05,.55,.78,0xe5edf4,0,.32,0);box(g,.42,.25,.8,0x193c63,0,.68,0);
+  box(g,.24,.09,.16,0x27a9ff,-.18,.82,0);box(g,.24,.09,.16,0xff4545,.18,.82,0);
+  for(const x of [-.35,.35]){const wheel=new THREE.Mesh(new THREE.CylinderGeometry(.14,.14,.1,12),mat(0x101820));wheel.rotation.z=Math.PI/2;wheel.position.set(x,.16,.31);g.add(wheel);const wheel2=wheel.clone();wheel2.position.z=-.31;g.add(wheel2);}
+ }else if(type==='airport'){
+  box(g,1.15,.28,1.05,0x9caebd,0,.14,0);box(g,.65,.42,.55,0xd9e4ed,0,.49,0);
+  box(g,.13,.95,.13,0x71899e,-.42,.55,-.3);box(g,.13,.95,.13,0x71899e,.42,.55,-.3);
+  box(g,1.35,.035,.12,0x394c5f,0,.75,-.52);
+  const plane=box(g,.22,.12,.9,0xf5f8fb,0,.62,.65);plane.rotation.y=.2;
+  box(g,1.05,.06,.18,0xdce9f2,0,.62,.65);
+ }
+ return g;
+}
+function buildGrid(){
+ for(let r=0;r<4;r++)for(let c=0;c<4;c++){
+  const id=letters[c]+(r+1),x=(c-1.5)*1.35,z=(r-1.5)*1.35;
+  const tile=new THREE.Mesh(new THREE.BoxGeometry(1.25,.12,1.25),mat((r+c)%2?0x244452:0x1d3b49));tile.position.set(x,-.07,z);tile.receiveShadow=true;tile.userData={id,x,z};gridGroup.add(tile);tiles[id]=tile;
+  const edge=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.25,.13,1.25)),new THREE.LineBasicMaterial({color:0x477185,transparent:true,opacity:.55}));edge.position.copy(tile.position);gridGroup.add(edge);
+ }
+}
+buildGrid();
+const traffic=[];
+function addCar(color,x,z,axis,speed){
+ const g=new THREE.Group();
+ const body=new THREE.Mesh(new THREE.BoxGeometry(.24,.13,.42),mat(color));body.position.y=.12;g.add(body);
+ const roof=new THREE.Mesh(new THREE.BoxGeometry(.17,.09,.2),mat(0xb9d9e8));roof.position.y=.22;g.add(roof);
+ for(const wx of [-.13,.13])for(const wz of [-.13,.13]){const wh=new THREE.Mesh(new THREE.BoxGeometry(.045,.08,.09),mat(0x080d13));wh.position.set(wx,.07,wz);g.add(wh);}
+ g.position.set(x,.02,z);scene.add(g);traffic.push({g,axis,speed});
+}
+addCar(0x38c8ff,-4.1,.15,'x',.012);addCar(0xffb34d,.15,4.1,'z',-.009);addCar(0x6ee7a8,4.1,-.2,'x',-.008);
+const walkers=[];
+for(let i=0;i<7;i++){const person=new THREE.Group();const torso=new THREE.Mesh(new THREE.CylinderGeometry(.045,.06,.2,7),mat(i%2?0xf0c56b:0xe8f2ff));torso.position.y=.2;person.add(torso);const head=new THREE.Mesh(new THREE.SphereGeometry(.055,8,8),mat(0xf0c7a0));head.position.y=.34;person.add(head);person.position.set(-2.8+(i%4)*1.8,.02,-3.1+Math.floor(i/4)*1.8);scene.add(person);walkers.push({person,phase:i});}
+function renderHud(){
+ document.getElementById('funds').textContent='$'+state.funds;
+ document.getElementById('power').textContent=state.power+' GW';
+ document.getElementById('pop').textContent=state.pop;
+ document.getElementById('income').textContent='$'+Object.values(state.grid).reduce((s,t)=>s+income[t],0);
+}
+function say(text){document.getElementById('status').textContent=text;const toast=document.getElementById('toast');toast.textContent=text;toast.style.display='block';clearTimeout(say.timer);say.timer=setTimeout(()=>toast.style.display='none',2600);if('speechSynthesis'in window){speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(text));}}
+function place(id,type){
+ if(!tiles[id])return say('Unknown tile. Use A1 to D4.');
+ const old=state.grid[id];
+ if(type==='demo'){
+  if(!old)return say('Tile '+id+' is already empty.');
+  state.funds+=Math.floor(costs[old]*.25);state.power-=powerUse[old];state.pop-=popAdd[old];delete state.grid[id];gridGroup.remove(objects[id]);delete objects[id];renderHud();return say('Demolished '+id+'. Partial refund added.');
+ }
+ if(old)return say('Tile '+id+' is occupied.');
+ if(state.funds<costs[type])return say('Not enough funds.');
+ if(type!=='pow'&&state.power+powerUse[type]<0)return say('Not enough power capacity.');
+ state.funds-=costs[type];state.power+=powerUse[type];state.pop+=popAdd[type];state.grid[id]=type;
+ const g=makeBuilding(type);g.position.set(tiles[id].userData.x,0,tiles[id].userData.z);gridGroup.add(g);objects[id]=g;renderHud();say(type.toUpperCase()+' built at '+id+'.');
+}
+function command(raw){
+ const s=raw.toLowerCase().trim();
+ if(/\b(status|report)\b/.test(s) || /حالت|رپورٹ|کتنے پیسے/.test(s))
+   return say(`Funds ${state.funds} dollars. Power ${state.power} gigawatts. Population ${state.pop}.`);
+ let tileMatch=s.match(/\b([a-d])\s*([1-4])\b/i);
+ let letter='',digit='';
+ if(tileMatch){letter=tileMatch[1].toUpperCase();digit=tileMatch[2];}
+ else {
+  const urMatch=s.match(/(اے|بی|سی|ڈی|ا|ب|س|د)\s*([۱-۴1-4])/);
+  if(urMatch){
+   const urLetters={'اے':'A','بی':'B','سی':'C','ڈی':'D','ا':'A','ب':'B','س':'C','د':'D'};
+   letter=urLetters[urMatch[1]]||'';
+   digit=String(urMatch[2]).replace(/[۱-۴]/g,ch=>'۱۲۳۴'.indexOf(ch)+1);
+  }
+ }
+ if(letter&&digit){
+  const id=letter+digit;
+  if(/demolish|clear|remove|ختم|ہٹاؤ|گرا دو/.test(s))return place(id,'demo');
+  let t=null;
+  if(/solar|power|سولر|شمسی/.test(s))t='pow';
+  else if(/factory|industrial|فیکٹری|کارخانہ/.test(s))t='ind';
+  else if(/road|سڑک|روڈ/.test(s))t='road';
+  else if(/park|پارک|باغ/.test(s))t='park';
+  else if(/police|پولیس/.test(s))t='police';
+  else if(/airport|ہوائی اڈہ|ائیرپورٹ/.test(s))t='airport';
+  else if(/home|house|residential|گھر|مکان/.test(s))t='res';
+  if(t)return place(id,t);
+ }
+ say('Command not recognized. Try “build home A1” or “گھر A1 بناؤ”.');
+}
+window.nativeVoiceCommand = command;
+
+document.querySelectorAll('[data-type]').forEach(b=>b.addEventListener('click',()=>{selected=b.dataset.type;document.querySelectorAll('[data-type]').forEach(x=>x.classList.toggle('active',x===b));say('Selected '+selected+'. Tap a city tile.');}));
+const ray=new THREE.Raycaster(),pointer=new THREE.Vector2();
+function tap(e){const rect=renderer.domElement.getBoundingClientRect();pointer.x=(e.clientX-rect.left)/rect.width*2-1;pointer.y=-(e.clientY-rect.top)/rect.height*2+1;ray.setFromCamera(pointer,camera);const hit=ray.intersectObjects(Object.values(tiles));if(hit.length)place(hit[0].object.userData.id,selected);}
+renderer.domElement.addEventListener('pointerdown',e=>{
+ dragging=true;moved=false;startX=lastX=e.clientX;startY=lastY=e.clientY;
+ try{renderer.domElement.setPointerCapture(e.pointerId)}catch(_){}
+});
+renderer.domElement.addEventListener('pointerup',e=>{
+ if(dragging&&!moved)tap(e);
+ dragging=false;
+});
+renderer.domElement.addEventListener('pointercancel',()=>{dragging=false;});
+renderer.domElement.addEventListener('pointermove',e=>{
+ if(!dragging)return;
+ const dx=e.clientX-lastX,dy=e.clientY-lastY;
+ if(Math.abs(e.clientX-startX)>7||Math.abs(e.clientY-startY)>7)moved=true;
+ if(moved){
+  rotation+=dx*.008;
+  cameraRadius=Math.max(9,Math.min(30,cameraRadius+dy*.025));
+  camera.position.x=Math.sin(rotation)*cameraRadius;
+  camera.position.z=Math.cos(rotation)*cameraRadius;
+  camera.lookAt(0,0,0);
+ }
+ lastX=e.clientX;lastY=e.clientY;
+});
+function rotateView(){rotation+=Math.PI/4;camera.position.x=Math.sin(rotation)*cameraRadius;camera.position.z=Math.cos(rotation)*cameraRadius;camera.lookAt(0,0,0);}
+document.getElementById('rotate').onclick=rotateView;
+document.getElementById('zoomIn').onclick=()=>{cameraRadius=Math.max(9,cameraRadius-2);camera.position.x=Math.sin(rotation)*cameraRadius;camera.position.z=Math.cos(rotation)*cameraRadius;camera.lookAt(0,0,0);};
+document.getElementById('zoomOut').onclick=()=>{cameraRadius=Math.min(30,cameraRadius+2);camera.position.x=Math.sin(rotation)*cameraRadius;camera.position.z=Math.cos(rotation)*cameraRadius;camera.lookAt(0,0,0);};
+document.getElementById('reset').onclick=()=>{Object.keys(objects).forEach(id=>gridGroup.remove(objects[id]));for(const k of Object.keys(objects))delete objects[k];for(const k of Object.keys(state.grid))delete state.grid[k];state.funds=500;state.power=10;state.pop=0;renderHud();say('City reset. Welcome Mayor.');};
+document.getElementById('voice').onclick=()=>{
+ if(window.AndroidVoice && typeof window.AndroidVoice.startListening==='function'){
+  if(listening){
+   window.AndroidVoice.stopListening();listening=false;
+   document.getElementById('voice').textContent='🎙️ Start voice';
+   say('آواز کا نظام بند کر دیا گیا۔');
+  }else{
+   listening=true;document.getElementById('voice').textContent='⏹ Stop voice';
+   window.AndroidVoice.startListening();
+   say('آواز فعال ہے۔ کہیں: گھر A1 بناؤ۔');
+  }
+  return;
+ }
+ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!SR)return say('Voice recognition is unavailable. Use touch controls or open in Chrome.');
+ if(listening){recognition.stop();listening=false;document.getElementById('voice').textContent='🎙️ Start voice';return say('Voice system stopped.');}
+ recognition=new SR();recognition.lang='ur-PK';recognition.continuous=true;recognition.interimResults=false;
+ recognition.onresult=e=>command(e.results[e.results.length-1][0].transcript);
+ recognition.onerror=e=>say('Microphone error: '+e.error);
+ recognition.onend=()=>{if(listening){try{recognition.start()}catch(_){}}};
+ try{recognition.start();listening=true;document.getElementById('voice').textContent='⏹ Stop voice';say('Voice active. کہیں: گھر A1 بناؤ۔');}catch(e){say('Could not start microphone. Check permission.');}
+};
+setInterval(()=>{let earned=Object.values(state.grid).reduce((s,t)=>s+income[t],0);if(earned){state.funds+=earned;renderHud();}},3000);
+let frame=0;
+function animate(){requestAnimationFrame(animate);frame++;traffic.forEach(v=>{if(v.axis==='x'){v.g.position.x+=v.speed;if(v.g.position.x>5)v.g.position.x=-5;if(v.g.position.x< -5)v.g.position.x=5;}else{v.g.position.z+=v.speed;if(v.g.position.z>5)v.g.position.z=-5;if(v.g.position.z< -5)v.g.position.z=5;}});walkers.forEach((w,i)=>{w.person.position.x+=Math.sin(frame*.012+w.phase)*.0018;w.person.position.z+=Math.cos(frame*.01+w.phase)*.0015;});renderer.render(scene,camera);}animate();renderHud();
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+})();
+</script>
+</body>
+</html>
